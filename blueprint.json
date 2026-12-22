@@ -1,52 +1,64 @@
 {
- "$schema": "https://playground.wordpress.net/blueprint-schema.json",
- "landingPage": "/",
- "preferredVersions": {
-  "php": "8.3",
-  "wp": "latest"
- },
- "steps": [
-  {
-   "step": "defineWpConfigConsts",
-   "consts": {
-    "DISALLOW_FILE_EDIT": true,
-    "WP_DEBUG": false
-   }
+  "$schema": "https://playground.wordpress.net/blueprint-schema.json",
+  "landingPage": "/",
+  "preferredVersions": {
+    "php": "8.3",
+    "wp": "latest"
   },
-  {
-   "step": "mkdir",
-   "path": "/wordpress/wp-content/plugins/silgon-cardapio"
-  },
-  {
-   "step": "writeFile",
-   "path": "/wordpress/wp-content/plugins/silgon-cardapio/silgon-cardapio.php",
-   "data": "<?php\n/**\n * Plugin Name: Silgon Cardápio\n * Description: Cardápio editável com pedido pelo WhatsApp para hamburgueria.\n * Version: 0.2.1\n * Author: Brayan\n * License: GPL-2.0-or-later\n */\nif (!defined('ABSPATH')) { exit; }\n\nadd_action('init', function () {\n    register_post_type('item_cardapio', [\n        'label' => 'Itens do cardápio', 'public' => true, 'show_in_rest' => true,\n        'menu_icon' => 'dashicons-food', 'supports' => ['title','editor','thumbnail'],\n        'rewrite' => ['slug' => 'cardapio'], 'has_archive' => false,\n    ]);\n    foreach (['preco'=>'number','categoria'=>'string','disponivel'=>'boolean'] as $k=>$t) {\n        register_post_meta('item_cardapio', $k, ['type'=>$t,'single'=>true,'show_in_rest'=>true,\n            'auth_callback'=>function(){ return current_user_can('edit_posts'); }]);\n    }\n});\n\nadd_action('add_meta_boxes', function () {\n    add_meta_box('silgon_preco', 'Preço, categoria e disponibilidade', function ($post) {\n        wp_nonce_field('silgon_salvar', 'silgon_nonce');\n        echo '<p><label>Preço (R$) <input type=\"number\" step=\"0.01\" min=\"0\" max=\"10000\" name=\"preco\" value=\"'.esc_attr(get_post_meta($post->ID,'preco',true)).'\"></label></p>';\n        echo '<p><label>Categoria <input type=\"text\" name=\"categoria\" value=\"'.esc_attr(get_post_meta($post->ID,'categoria',true)).'\"></label></p>';\n        echo '<p><label><input type=\"checkbox\" name=\"disponivel\" value=\"1\" '.checked(get_post_meta($post->ID,'disponivel',true),'1',false).'> Disponível hoje</label></p>';\n    }, 'item_cardapio');\n});\n\nadd_action('save_post_item_cardapio', function ($post_id) {\n    if (!isset($_POST['silgon_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['silgon_nonce'])), 'silgon_salvar')) return;\n    if (!current_user_can('edit_post', $post_id) || (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE)) return;\n    if (isset($_POST['preco'])) update_post_meta($post_id,'preco', max(0,min(10000,floatval(wp_unslash($_POST['preco'])))));\n    if (isset($_POST['categoria'])) update_post_meta($post_id,'categoria', sanitize_text_field(wp_unslash($_POST['categoria'])));\n    update_post_meta($post_id,'disponivel', isset($_POST['disponivel']) ? '1' : '0');\n});\n\nadd_shortcode('cardapio', function ($atts) {\n    $atts = shortcode_atts(['whatsapp'=>'','nome'=>'','telefone'=>''], $atts);\n    $numero = preg_replace('/\\D+/', '', $atts['whatsapp']);\n    $uid = wp_unique_id('silgon-');\n    $q = new WP_Query(['post_type'=>'item_cardapio','posts_per_page'=>-1,'orderby'=>'title','order'=>'ASC']);\n    $grupos = [];\n    while ($q->have_posts()) { $q->the_post();\n        $cat = get_post_meta(get_the_ID(),'categoria',true) ?: 'Cardápio';\n        $grupos[$cat][] = ['nome'=>get_the_title(),'desc'=>get_the_content(),\n            'preco'=>floatval(get_post_meta(get_the_ID(),'preco',true)),\n            'disp'=>get_post_meta(get_the_ID(),'disponivel',true) !== '0'];\n    }\n    wp_reset_postdata();\n    $prioridade = ['Burgers'=>0,'Lanches'=>0,'Pratos'=>1,'Acompanhamentos'=>2,'Bebidas'=>3,'Sobremesas'=>4];\n    uksort($grupos, function($a,$b) use ($prioridade){\n        $pa=$prioridade[$a]??50; $pb=$prioridade[$b]??50;\n        return $pa===$pb ? strcasecmp($a,$b) : $pa<=>$pb;\n    });\n    ob_start();\n    if ($atts['nome']) {\n        $schema = ['@context'=>'https://schema.org','@type'=>'Restaurant','name'=>$atts['nome'],\n            'telephone'=>$atts['telefone'],'servesCuisine'=>'Hambúrgueres','priceRange'=>'$$'];\n        echo '<script type=\"application/ld+json\">'.wp_json_encode($schema).'</script>';\n    }\n    echo '<section class=\"silgon-cardapio\" id=\"'.esc_attr($uid).'\" aria-label=\"Cardápio\">';\n    if (!$grupos) echo '<p>Cardápio em atualização.</p>';\n    foreach ($grupos as $cat=>$itens) {\n        echo '<h2>'.esc_html($cat).'</h2>';\n        foreach ($itens as $i) {\n            echo '<article class=\"item\"><h3>'.esc_html($i['nome']).'</h3><div>'.wp_kses_post($i['desc']).'</div>';\n            echo '<p class=\"preco\">R$ '.esc_html(number_format($i['preco'],2,',','.')).'</p>';\n            if ($i['disp']) {\n                echo '<div class=\"qtd\"><button type=\"button\" class=\"menos\" aria-label=\"Diminuir '.esc_attr($i['nome']).'\" data-nome=\"'.esc_attr($i['nome']).'\" data-preco=\"'.esc_attr($i['preco']).'\">−</button>';\n                echo '<span class=\"n\" aria-live=\"polite\">0</span>';\n                echo '<button type=\"button\" class=\"mais\" aria-label=\"Adicionar '.esc_attr($i['nome']).'\" data-nome=\"'.esc_attr($i['nome']).'\" data-preco=\"'.esc_attr($i['preco']).'\">+</button></div>';\n            } else echo '<p class=\"indisp\">Indisponível hoje</p>';\n            echo '</article>';\n        }\n    }\n    echo '<div class=\"pedido\"><label>Entrega ou retirada <select class=\"modo\"><option>Entrega</option><option>Retirada</option></select></label>';\n    echo '<label>Pagamento <select class=\"pag\"><option>Pix</option><option>Cartão na entrega</option><option>Dinheiro</option></select></label>';\n    echo '<label>Observação <input type=\"text\" class=\"obs\" maxlength=\"200\" placeholder=\"Ex.: sem cebola\"></label>';\n    echo '<p aria-live=\"polite\">Total dos itens: <strong class=\"total\">R$ 0,00</strong><br><small>Taxa, prazo e total final confirmados pela loja no WhatsApp.</small></p>';\n    echo '<a class=\"whats\" aria-disabled=\"true\" href=\"#\" target=\"_blank\" rel=\"noopener\">Adicione um item para pedir</a></div></section>';\n    ?>\n    <script>\n    (function(){\n      var raiz=document.getElementById(<?php echo wp_json_encode($uid); ?>), itens={}, numero=<?php echo wp_json_encode($numero); ?>;\n      function fmt(v){return 'R$ '+v.toFixed(2).replace('.',',');}\n      function atualizar(){\n        var total=0,linhas=[];\n        raiz.querySelectorAll('.mais').forEach(function(b){\n          var q=itens[b.dataset.nome]||0;\n          b.parentElement.querySelector('.n').textContent=q;\n          if(q){total+=q*parseFloat(b.dataset.preco);linhas.push(q+'x '+b.dataset.nome);}\n        });\n        raiz.querySelector('.total').textContent=fmt(total);\n        var a=raiz.querySelector('.whats');\n        if(!linhas.length){a.removeAttribute('href');a.setAttribute('aria-disabled','true');a.textContent='Adicione um item para pedir';return;}\n        var msg='Olá! Quero pedir:\\n'+linhas.join('\\n')+'\\n'+raiz.querySelector('.modo').value+' · Pagamento: '+raiz.querySelector('.pag').value;\n        var obs=raiz.querySelector('.obs').value.trim(); if(obs)msg+='\\nObs.: '+obs;\n        msg+='\\nTotal dos itens: '+fmt(total);\n        a.href='https://wa.me/'+numero+'?text='+encodeURIComponent(msg);\n        a.removeAttribute('aria-disabled'); a.textContent='Pedir pelo WhatsApp';\n      }\n      raiz.querySelectorAll('.mais,.menos').forEach(function(b){b.addEventListener('click',function(){\n        var n=b.dataset.nome,d=b.classList.contains('mais')?1:-1;\n        itens[n]=Math.max(0,Math.min(50,(itens[n]||0)+d)); atualizar();\n      });});\n      raiz.querySelectorAll('select,.obs').forEach(function(el){el.addEventListener('input',atualizar);});\n      atualizar();\n    })();\n    </script>\n    <?php\n    return ob_get_clean();\n});\n"
-  },
-  {
-   "step": "mkdir",
-   "path": "/wordpress/wp-content/themes/hamburgueria-child"
-  },
-  {
-   "step": "writeFile",
-   "path": "/wordpress/wp-content/themes/hamburgueria-child/style.css",
-   "data": "/*\nTheme Name: Hamburgueria Child\nTemplate: twentytwentyfive\nVersion: 0.1.0\nLicense: GNU General Public License v2 or later\n*/\n.silgon-cardapio{display:grid;gap:1rem;max-width:720px;margin:auto}\n.silgon-cardapio .item{border:1px solid #ddd;border-radius:12px;padding:1rem}\n.silgon-cardapio .preco{font-weight:700}\n.silgon-cardapio button,.silgon-cardapio .whats{min-height:44px;padding:.7rem 1rem;border-radius:999px}\n.silgon-cardapio .whats{display:flex;align-items:center;justify-content:center;background:#128c4a;color:#fff;text-decoration:none;font-weight:700;margin-top:1rem}\n.silgon-cardapio .qtd{display:flex;align-items:center;gap:.75rem}\n.silgon-cardapio .qtd button{width:44px;height:44px;font-size:1.25rem}\n.silgon-cardapio .indisp{color:#8a1c1c;font-weight:700}\n.silgon-cardapio label{display:grid;gap:.25rem;margin:.5rem 0}\n.silgon-cardapio select,.silgon-cardapio input{min-height:44px}\n.silgon-cardapio :focus-visible{outline:3px solid #111;outline-offset:2px}\n.silgon-cardapio .whats[aria-disabled=\"true\"]{background:#666;pointer-events:none}\n@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}\n"
-  },
-  {
-   "step": "writeFile",
-   "path": "/wordpress/wp-content/themes/hamburgueria-child/functions.php",
-   "data": "<?php\nif (!defined('ABSPATH')) { exit; }\nadd_action('wp_enqueue_scripts', function () {\n    wp_enqueue_style('hamburgueria-child', get_stylesheet_uri(), [], wp_get_theme()->get('Version'));\n});\nadd_action('init', function () { // performance: sem emojis do core\n    remove_action('wp_head', 'print_emoji_detection_script', 7);\n    remove_action('wp_print_styles', 'print_emoji_styles');\n});\n"
-  },
-  {
-   "step": "activatePlugin",
-   "pluginPath": "silgon-cardapio/silgon-cardapio.php"
-  },
-  {
-   "step": "activateTheme",
-   "themeFolderName": "hamburgueria-child"
-  },
-  {
-   "step": "runPHP",
-   "code": "<?php require_once '/wordpress/wp-load.php';\nupdate_option('blogname','Hamburgueria Teste');\n$itens=[['Smash Clássico','Pão, blend 120g, queijo e molho da casa.',28.90,'Burgers'],['Smash Bacon','Blend 120g, bacon crocante e cheddar.',34.90,'Burgers'],['Batata Rústica','Com páprica e maionese da casa.',16.00,'Acompanhamentos'],['Refrigerante Lata','350 ml.',7.00,'Bebidas']];\nforeach($itens as $i){$id=wp_insert_post(['post_type'=>'item_cardapio','post_status'=>'publish','post_title'=>$i[0],'post_content'=>$i[1]]);update_post_meta($id,'preco',$i[2]);update_post_meta($id,'categoria',$i[3]);update_post_meta($id,'disponivel','1');}\n$pg=wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'Cardápio','post_content'=>'[cardapio whatsapp=\"5511999999999\" nome=\"Hamburgueria Teste\" telefone=\"+55 11 99999-9999\"]']);\nupdate_option('page_on_front',$pg);update_option('show_on_front','page');\n"
-  }
- ]
+  "steps": [
+    {
+      "step": "defineWpConfigConsts",
+      "consts": {
+        "DISALLOW_FILE_EDIT": true,
+        "WP_DEBUG": false
+      }
+    },
+    {
+      "step": "mkdir",
+      "path": "/wordpress/wp-content/plugins/silgon-cardapio"
+    },
+    {
+      "step": "writeFile",
+      "path": "/wordpress/wp-content/plugins/silgon-cardapio/silgon-cardapio.php",
+      "data": "<?php\n/**\n * Plugin Name: Silgon Cardápio\n * Description: Cardápio editável com pedido pelo WhatsApp para hamburgueria.\n * Version: 0.2.1\n * Author: Brayan\n * License: GPL-2.0-or-later\n */\nif (!defined('ABSPATH')) { exit; }\n\nadd_action('init', function () {\n    register_post_type('item_cardapio', [\n        'label' => 'Itens do cardápio', 'public' => true, 'show_in_rest' => true,\n        'menu_icon' => 'dashicons-food', 'supports' => ['title','editor','thumbnail'],\n        'rewrite' => ['slug' => 'cardapio'], 'has_archive' => false,\n    ]);\n    foreach (['preco'=>'number','categoria'=>'string','disponivel'=>'boolean'] as $k=>$t) {\n        register_post_meta('item_cardapio', $k, ['type'=>$t,'single'=>true,'show_in_rest'=>true,\n            'auth_callback'=>function(){ return current_user_can('edit_posts'); }]);\n    }\n});\n\nadd_action('add_meta_boxes', function () {\n    add_meta_box('silgon_preco', 'Preço, categoria e disponibilidade', function ($post) {\n        wp_nonce_field('silgon_salvar', 'silgon_nonce');\n        echo '<p><label>Preço (R$) <input type=\"number\" step=\"0.01\" min=\"0\" max=\"10000\" name=\"preco\" value=\"'.esc_attr(get_post_meta($post->ID,'preco',true)).'\"></label></p>';\n        echo '<p><label>Categoria <input type=\"text\" name=\"categoria\" value=\"'.esc_attr(get_post_meta($post->ID,'categoria',true)).'\"></label></p>';\n        echo '<p><label><input type=\"checkbox\" name=\"disponivel\" value=\"1\" '.checked(get_post_meta($post->ID,'disponivel',true),'1',false).'> Disponível hoje</label></p>';\n    }, 'item_cardapio');\n});\n\nadd_action('save_post_item_cardapio', function ($post_id) {\n    if (!isset($_POST['silgon_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['silgon_nonce'])), 'silgon_salvar')) return;\n    if (!current_user_can('edit_post', $post_id) || (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE)) return;\n    if (isset($_POST['preco'])) update_post_meta($post_id,'preco', max(0,min(10000,floatval(wp_unslash($_POST['preco'])))));\n    if (isset($_POST['categoria'])) update_post_meta($post_id,'categoria', sanitize_text_field(wp_unslash($_POST['categoria'])));\n    update_post_meta($post_id,'disponivel', isset($_POST['disponivel']) ? '1' : '0');\n});\n\nadd_shortcode('cardapio', function ($atts) {\n    $atts = shortcode_atts(['whatsapp'=>'','nome'=>'','telefone'=>''], $atts);\n    $numero = preg_replace('/\\D+/', '', $atts['whatsapp']);\n    $uid = wp_unique_id('silgon-');\n    $q = new WP_Query(['post_type'=>'item_cardapio','posts_per_page'=>-1,'orderby'=>'title','order'=>'ASC']);\n    $grupos = [];\n    while ($q->have_posts()) { $q->the_post();\n        $cat = get_post_meta(get_the_ID(),'categoria',true) ?: 'Cardápio';\n        $grupos[$cat][] = ['nome'=>get_the_title(),'desc'=>get_the_content(),\n            'preco'=>floatval(get_post_meta(get_the_ID(),'preco',true)),\n            'disp'=>get_post_meta(get_the_ID(),'disponivel',true) !== '0'];\n    }\n    wp_reset_postdata();\n    $prioridade = ['Burgers'=>0,'Lanches'=>0,'Pratos'=>1,'Acompanhamentos'=>2,'Bebidas'=>3,'Sobremesas'=>4];\n    uksort($grupos, function($a,$b) use ($prioridade){\n        $pa=$prioridade[$a]??50; $pb=$prioridade[$b]??50;\n        return $pa===$pb ? strcasecmp($a,$b) : $pa<=>$pb;\n    });\n    ob_start();\n    if ($atts['nome']) {\n        $schema = ['@context'=>'https://schema.org','@type'=>'Restaurant','name'=>$atts['nome'],\n            'telephone'=>$atts['telefone'],'servesCuisine'=>'Hambúrgueres','priceRange'=>'$$'];\n        echo '<script type=\"application/ld+json\">'.wp_json_encode($schema).'</script>';\n    }\n    echo '<section class=\"silgon-cardapio\" id=\"'.esc_attr($uid).'\" aria-label=\"Cardápio\">';\n    if (!$grupos) echo '<p>Cardápio em atualização.</p>';\n    foreach ($grupos as $cat=>$itens) {\n        echo '<h2>'.esc_html($cat).'</h2>';\n        foreach ($itens as $i) {\n            echo '<article class=\"item\"><h3>'.esc_html($i['nome']).'</h3><div>'.wp_kses_post($i['desc']).'</div>';\n            echo '<p class=\"preco\">R$ '.esc_html(number_format($i['preco'],2,',','.')).'</p>';\n            if ($i['disp']) {\n                echo '<div class=\"qtd\"><button type=\"button\" class=\"menos\" aria-label=\"Diminuir '.esc_attr($i['nome']).'\" data-nome=\"'.esc_attr($i['nome']).'\" data-preco=\"'.esc_attr($i['preco']).'\">−</button>';\n                echo '<span class=\"n\" aria-live=\"polite\">0</span>';\n                echo '<button type=\"button\" class=\"mais\" aria-label=\"Adicionar '.esc_attr($i['nome']).'\" data-nome=\"'.esc_attr($i['nome']).'\" data-preco=\"'.esc_attr($i['preco']).'\">+</button></div>';\n            } else echo '<p class=\"indisp\">Indisponível hoje</p>';\n            echo '</article>';\n        }\n    }\n    echo '<div class=\"pedido\"><label>Entrega ou retirada <select class=\"modo\"><option>Entrega</option><option>Retirada</option></select></label>';\n    echo '<label>Pagamento <select class=\"pag\"><option>Pix</option><option>Cartão na entrega</option><option>Dinheiro</option></select></label>';\n    echo '<label>Observação <input type=\"text\" class=\"obs\" maxlength=\"200\" placeholder=\"Ex.: sem cebola\"></label>';\n    echo '<p aria-live=\"polite\">Total dos itens: <strong class=\"total\">R$ 0,00</strong><br><small>Taxa, prazo e total final confirmados pela loja no WhatsApp.</small></p>';\n    echo '<a class=\"whats\" aria-disabled=\"true\" href=\"#\" target=\"_blank\" rel=\"noopener\">Adicione um item para pedir</a></div></section>';\n    ?>\n    <script>\n    (function(){\n      var raiz=document.getElementById(<?php echo wp_json_encode($uid); ?>), itens={}, numero=<?php echo wp_json_encode($numero); ?>;\n      function fmt(v){return 'R$ '+v.toFixed(2).replace('.',',');}\n      function atualizar(){\n        var total=0,linhas=[];\n        raiz.querySelectorAll('.mais').forEach(function(b){\n          var q=itens[b.dataset.nome]||0;\n          b.parentElement.querySelector('.n').textContent=q;\n          if(q){total+=q*parseFloat(b.dataset.preco);linhas.push(q+'x '+b.dataset.nome);}\n        });\n        raiz.querySelector('.total').textContent=fmt(total);\n        var a=raiz.querySelector('.whats');\n        if(!linhas.length){a.removeAttribute('href');a.setAttribute('aria-disabled','true');a.textContent='Adicione um item para pedir';return;}\n        var msg='Olá! Quero pedir:\\n'+linhas.join('\\n')+'\\n'+raiz.querySelector('.modo').value+' · Pagamento: '+raiz.querySelector('.pag').value;\n        var obs=raiz.querySelector('.obs').value.trim(); if(obs)msg+='\\nObs.: '+obs;\n        msg+='\\nTotal dos itens: '+fmt(total);\n        a.href='https://wa.me/'+numero+'?text='+encodeURIComponent(msg);\n        a.removeAttribute('aria-disabled'); a.textContent='Pedir pelo WhatsApp';\n      }\n      raiz.querySelectorAll('.mais,.menos').forEach(function(b){b.addEventListener('click',function(){\n        var n=b.dataset.nome,d=b.classList.contains('mais')?1:-1;\n        itens[n]=Math.max(0,Math.min(50,(itens[n]||0)+d)); atualizar();\n      });});\n      raiz.querySelectorAll('select,.obs').forEach(function(el){el.addEventListener('input',atualizar);});\n      atualizar();\n    })();\n    </script>\n    <?php\n    return ob_get_clean();\n});\n"
+    },
+    {
+      "step": "mkdir",
+      "path": "/wordpress/wp-content/themes/hamburgueria-child"
+    },
+    {
+      "step": "writeFile",
+      "path": "/wordpress/wp-content/themes/hamburgueria-child/style.css",
+      "data": "/*\nTheme Name: Hamburgueria Child\nTemplate: twentytwentyfive\nVersion: 0.1.0\nLicense: GNU General Public License v2 or later\n*/\n.silgon-cardapio{display:grid;gap:1rem;max-width:720px;margin:auto}\n.silgon-cardapio .item{border:1px solid #ddd;border-radius:12px;padding:1rem}\n.silgon-cardapio .preco{font-weight:700}\n.silgon-cardapio button,.silgon-cardapio .whats{min-height:44px;padding:.7rem 1rem;border-radius:999px}\n.silgon-cardapio .whats{display:flex;align-items:center;justify-content:center;background:#128c4a;color:#fff;text-decoration:none;font-weight:700;margin-top:1rem}\n.silgon-cardapio .qtd{display:flex;align-items:center;gap:.75rem}\n.silgon-cardapio .qtd button{width:44px;height:44px;font-size:1.25rem}\n.silgon-cardapio .indisp{color:#8a1c1c;font-weight:700}\n.silgon-cardapio label{display:grid;gap:.25rem;margin:.5rem 0}\n.silgon-cardapio select,.silgon-cardapio input{min-height:44px}\n.silgon-cardapio :focus-visible{outline:3px solid #111;outline-offset:2px}\n.silgon-cardapio .whats[aria-disabled=\"true\"]{background:#666;pointer-events:none}\n@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}\n"
+    },
+    {
+      "step": "writeFile",
+      "path": "/wordpress/wp-content/themes/hamburgueria-child/functions.php",
+      "data": "<?php\nif (!defined('ABSPATH')) { exit; }\nadd_action('wp_enqueue_scripts', function () {\n    wp_enqueue_style('hamburgueria-child', get_stylesheet_uri(), [], wp_get_theme()->get('Version'));\n});\nadd_action('init', function () { // performance: sem emojis do core\n    remove_action('wp_head', 'print_emoji_detection_script', 7);\n    remove_action('wp_print_styles', 'print_emoji_styles');\n});\n"
+    },
+    {
+      "step": "activatePlugin",
+      "pluginPath": "silgon-cardapio/silgon-cardapio.php"
+    },
+    {
+      "step": "installTheme",
+      "themeData": {
+        "resource": "wordpress.org/themes",
+        "slug": "twentytwentyfive"
+      },
+      "options": {
+        "activate": false,
+        "targetFolderName": "twentytwentyfive"
+      },
+      "ifAlreadyInstalled": "skip"
+    },
+    {
+      "step": "activateTheme",
+      "themeFolderName": "hamburgueria-child"
+    },
+    {
+      "step": "runPHP",
+      "code": "<?php require_once '/wordpress/wp-load.php';\nupdate_option('blogname','Hamburgueria Teste');\n$itens=[['Smash Clássico','Pão, blend 120g, queijo e molho da casa.',28.90,'Burgers'],['Smash Bacon','Blend 120g, bacon crocante e cheddar.',34.90,'Burgers'],['Batata Rústica','Com páprica e maionese da casa.',16.00,'Acompanhamentos'],['Refrigerante Lata','350 ml.',7.00,'Bebidas']];\nforeach($itens as $i){$id=wp_insert_post(['post_type'=>'item_cardapio','post_status'=>'publish','post_title'=>$i[0],'post_content'=>$i[1]]);update_post_meta($id,'preco',$i[2]);update_post_meta($id,'categoria',$i[3]);update_post_meta($id,'disponivel','1');}\n$pg=wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'Cardápio','post_content'=>'[cardapio whatsapp=\"5511999999999\" nome=\"Hamburgueria Teste\" telefone=\"+55 11 99999-9999\"]']);\nupdate_option('page_on_front',$pg);update_option('show_on_front','page');\n"
+    }
+  ]
 }
